@@ -1,7 +1,8 @@
 """RuleRAG command line.
 
-    rulerag search "what do I do if the SPT fails"      # one query
-    rulerag search                                      # interactive
+    rulerag ask "what do I do if the SPT fails"         # cited answer (Ollama)
+    rulerag ask                                         # interactive
+    rulerag search "what do I do if the SPT fails"      # just the clauses
     rulerag eval-retrieval eval/questions.jsonl         # compare methods
 """
 
@@ -19,6 +20,7 @@ import textwrap
 from pathlib import Path
 
 from rulerag.corpus import DEFAULT_SECTIONS, load_sections
+from rulerag.generate import DEFAULT_HOST, DEFAULT_LLM
 from rulerag.retrieve import DEFAULT_MODEL, METHODS, Hit, build_retriever
 
 DISCLAIMER = "Study aid only. Always check the official Rule Book."
@@ -47,19 +49,49 @@ def cmd_search(args: argparse.Namespace) -> int:
         for hit in retriever.search(query, args.k):
             print(format_hit(hit), end="\n\n")
 
-    if args.query:
-        run(" ".join(args.query))
-    else:
-        print(f"RuleRAG search ({args.method}). {DISCLAIMER}  Empty line or Ctrl-D to quit.")
-        while True:
-            try:
-                query = input("\n> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                break
-            if not query:
-                break
-            run(query)
+    _run_or_loop(args.query, run, f"RuleRAG search ({args.method})")
+    return 0
+
+
+def _run_or_loop(query_words: list[str], run, title: str) -> None:
+    if query_words:
+        run(" ".join(query_words))
+        return
+    print(f"{title}. {DISCLAIMER}  Empty line or Ctrl-D to quit.")
+    while True:
+        try:
+            query = input("\n> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not query:
+            return
+        run(query)
+
+
+def cmd_ask(args: argparse.Namespace) -> int:
+    from rulerag.generate import OllamaLLM, answer
+
+    retriever = build_retriever(args.method, load_sections(args.sections), args.model)
+    llm = OllamaLLM(args.llm, args.host)
+
+    def run(question: str) -> None:
+        print()
+        try:
+            a = answer(question, retriever, llm, args.k, on_token=lambda t: print(t, end="", flush=True))
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return
+        print("\n\nSources:")
+        for h in a.hits:
+            s = h.section
+            mark = "*" if s.citation in a.citations else " "
+            print(f"  {mark} {s.citation:<10} {' > '.join(s.heading_path)}  (p.{s.page_start})")
+        if a.unsupported:
+            print(f"  ! Cited but not in the retrieved clauses: {', '.join(a.unsupported)}")
+        print(f"  (* = cited in the answer)  {DISCLAIMER}")
+
+    _run_or_loop(args.query, run, f"RuleRAG ({args.llm})")
     return 0
 
 
@@ -82,6 +114,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sections", type=Path, default=DEFAULT_SECTIONS)
     ap.add_argument("--model", default=DEFAULT_MODEL, help="sentence-transformers model")
     sub = ap.add_subparsers(dest="command", required=True)
+
+    a = sub.add_parser("ask", help="Answer a question with citations (local LLM via Ollama)")
+    a.add_argument("query", nargs="*")
+    a.add_argument("-k", type=int, default=5, help="clauses to give the LLM")
+    a.add_argument("-m", "--method", choices=METHODS, default="hybrid")
+    a.add_argument("--llm", default=DEFAULT_LLM, help="Ollama model name")
+    a.add_argument("--host", default=DEFAULT_HOST)
+    a.set_defaults(func=cmd_ask)
 
     s = sub.add_parser("search", help="Find the most relevant clauses")
     s.add_argument("query", nargs="*")
