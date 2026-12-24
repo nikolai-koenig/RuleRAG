@@ -1,0 +1,32 @@
+# --- Rule Book content: NEVER commit (RSSB copyright) ---
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+*.pdf
+indexes/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Models / experiment outputs
+models/
+checkpoints/
+wandb/
+runs/
+
+# Secrets & OS
+.env
+.DS_Store

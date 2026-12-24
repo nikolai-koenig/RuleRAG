@@ -1,0 +1,2 @@
+{"id": "ex001", "question": "Example: what must a driver do before passing a signal at danger?", "answer": "Placeholder answer in your own words.", "citations": ["XX1 1.1"], "category": "example", "difficulty": "easy"}
+{"id": "ex002", "question": "Example: a question the Rule Book does not cover.", "answer": "The assistant should say it cannot find this in the Rule Book.", "citations": [], "category": "unanswerable", "difficulty": "medium"}
