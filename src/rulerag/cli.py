@@ -22,6 +22,7 @@ from pathlib import Path
 from rulerag.corpus import DEFAULT_CHUNK_WORDS, DEFAULT_SECTIONS, load_sections
 from rulerag.generate import DEFAULT_HOST, DEFAULT_LLM
 from rulerag.retrieve import DEFAULT_MODEL, METHODS, Hit, build_retriever
+from rulerag.spinner import Spinner
 
 DISCLAIMER = "Study aid only. Always check the official Rule Book."
 
@@ -41,14 +42,21 @@ def format_hit(hit: Hit, width: int = 100) -> str:
     )
 
 
+def _load_retriever(args: argparse.Namespace):
+    with Spinner("Fetching"):
+        return build_retriever(
+            args.method, load_sections(args.sections), args.model, chunk_words=args.chunk_words
+        )
+
+
 def cmd_search(args: argparse.Namespace) -> int:
-    retriever = build_retriever(
-        args.method, load_sections(args.sections), args.model, chunk_words=args.chunk_words
-    )
+    retriever = _load_retriever(args)
 
     def run(query: str) -> None:
         print()
-        for hit in retriever.search(query, args.k):
+        with Spinner("Searching"):
+            hits = retriever.search(query, args.k)
+        for hit in hits:
             print(format_hit(hit), end="\n\n")
 
     _run_or_loop(args.query, run, f"RuleRAG search ({args.method})")
@@ -74,15 +82,20 @@ def _run_or_loop(query_words: list[str], run, title: str) -> None:
 def cmd_ask(args: argparse.Namespace) -> int:
     from rulerag.generate import OllamaLLM, answer, group_by_clause
 
-    retriever = build_retriever(
-        args.method, load_sections(args.sections), args.model, chunk_words=args.chunk_words
-    )
+    retriever = _load_retriever(args)
     llm = OllamaLLM(args.llm, args.host)
 
     def run(question: str) -> None:
         print()
+        spinner = Spinner("Thinking")
+
+        def on_token(token: str) -> None:
+            spinner.stop()  # the answer has started: clear "Thinking..."
+            print(token, end="", flush=True)
+
         try:
-            a = answer(question, retriever, llm, args.k, on_token=lambda t: print(t, end="", flush=True))
+            with spinner:
+                a = answer(question, retriever, llm, args.k, on_token=on_token)
         except RuntimeError as exc:
             print(exc, file=sys.stderr)
             return
@@ -108,8 +121,9 @@ def cmd_eval_retrieval(args: argparse.Namespace) -> int:
     cols = [f"recall@{k}" for k in ks] + ["mrr"]
     print(f"{'method':<8} " + " ".join(f"{c:>9}" for c in cols) + "      n")
     for method in args.methods:
-        retriever = build_retriever(method, sections, args.model, chunk_words=args.chunk_words)
-        r = evaluate_retriever(retriever, questions, ks)
+        with Spinner(f"Evaluating {method}"):
+            retriever = build_retriever(method, sections, args.model, chunk_words=args.chunk_words)
+            r = evaluate_retriever(retriever, questions, ks)
         print(f"{method:<8} " + " ".join(f"{r[c]:>9.3f}" for c in cols) + f" {r['n']:>6}")
     return 0
 
