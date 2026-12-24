@@ -57,7 +57,9 @@ PAGE_B = [
     sp("driver, signaller", 121, "Arial-BoldItalicMT", color=GREEN, x=140),
     sp("Use GSM", 140, x=28) + [Span("-", "ArialUnicodeMS", 9, BLACK, 63, 139, 66)]
     + [Span("R radio.", "ArialMT", 9, BLACK, 66, 140, 100)],
-    sp("Diagram XX.1", 160, color=BLUE, x=28),
+    [Span("See module TW5 ", "ArialMT", 9, BLACK, 28, 150, 80),
+     Span("Italic title", "Arial-ItalicMT", 9, BLACK, 80, 150, 130)],
+    sp("Diagram XX.1", 165, color=BLUE, x=28),
     *footer(2),
 ]
 
@@ -94,7 +96,7 @@ def test_responsible_and_inline_joins():
     a, b = parse()
     assert a.responsible == ["driver assisting"]
     assert b.responsible == ["driver", "signaller"]
-    assert b.text.split("\n") == ["Use GSM-R radio.", "[Diagram XX.1]"]
+    assert b.text.split("\n") == ["Use GSM-R radio. See module TW5 Italic title", "[Diagram XX.1]"]
 
 
 def test_detect_module_and_issue():

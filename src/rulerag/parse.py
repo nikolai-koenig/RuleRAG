@@ -139,7 +139,7 @@ def parse_spans(
     started = False
     new_para = True
     pending_bullet = False
-    last_body: tuple[int, float, float] | None = None  # (page, y, x1)
+    last_body: tuple[int, float, float, bool] | None = None  # (page, y, x1, ends in space)
     last_resp: tuple[int, float] | None = None
 
     def section_heading() -> str:
@@ -241,12 +241,14 @@ def parse_spans(
                     ):
                         cur.paras.append(t)
                     elif same_line and s.x0 - last_body[2] < 1.0:
-                        cur.paras[-1] = prev + s.text.rstrip()
+                        # Adjacent spans (e.g. a switch to italic): keep the PDF's own spacing.
+                        space = " " if last_body[3] or s.text[:1].isspace() else ""
+                        cur.paras[-1] = prev + space + t
                     else:
                         cur.paras[-1] = _join(prev, t)
                     new_para = False
                     cur.page_end = page_no
-                    last_body = (page_no, s.y0, s.x1)
+                    last_body = (page_no, s.y0, s.x1, s.text[-1:].isspace())
     close()
     return sections
 

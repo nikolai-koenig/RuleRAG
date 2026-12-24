@@ -75,7 +75,12 @@ class SentenceTransformerEncoder:
         from sentence_transformers import SentenceTransformer
 
         self.name = model_name
-        self.model = SentenceTransformer(model_name)
+        try:
+            # Use the cached copy without contacting the Hugging Face Hub.
+            self.model = SentenceTransformer(model_name, local_files_only=True)
+        except OSError:
+            # First run: not cached yet, so download it.
+            self.model = SentenceTransformer(model_name)
         self.query_prefix = BGE_QUERY_PREFIX if "bge" in model_name.lower() else ""
 
     def _encode(self, texts: list[str]) -> np.ndarray:
