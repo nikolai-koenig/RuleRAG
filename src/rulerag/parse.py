@@ -34,6 +34,9 @@ PART_RE = re.compile(r"^(?P<code>.+?)\s+issue\s+(?P<issue>[\d.]+)$", re.IGNORECA
 PAGE_FURNITURE_RE = re.compile(r"\d{1,4}|\d{2}/\d{2}")
 CLAUSE_NO_RE = re.compile(r"\d{1,2}(?:\.\d{1,2}){1,2}")
 
+# Real tables never contain headings or margin "responsible" labels.
+NOT_IN_TABLES = {"section_no", "section_title", "sub_no", "resp_margin", "resp_list"}
+TABLE_FONT = "TABLE"  # marks a synthetic span holding an extracted table
 CYAN = 0x10BBBE
 GREEN = 0x0BB14B
 WHITE = 0xFFFFFF
@@ -66,10 +69,16 @@ class Section:
     source_file: str = ""
     issue: str | None = None
     responsible: list[str] = field(default_factory=list)
+    part: int = 1  # set when a long section is split into chunks for retrieval
+    parts: int = 1
 
     @property
     def citation(self) -> str:
         return f"{self.module} {self.clause}"
+
+    @property
+    def label(self) -> str:
+        return self.citation + (f" ({self.part}/{self.parts})" if self.parts > 1 else "")
 
 
 def _is_grey(color: int) -> bool:
@@ -97,6 +106,8 @@ def classify(s: Span) -> str:
     t = s.text.strip()
     if not t:
         return "space"
+    if s.font == TABLE_FONT:
+        return "table"
     heavy = "Black" in s.font  # Arial-Black: headings
     fam = colour_family(s.color)
     if t == "•":
@@ -259,6 +270,13 @@ def parse_spans(
                         last_resp = (page_no, s.y0, t.endswith(","))
                 elif kind == "bullet":
                     pending_bullet = True
+                elif kind == "table":
+                    if cur is None:
+                        cur = _Unit(section_no or "?", [], page_no, page_no)
+                    cur.paras.extend(s.text.split("\n"))
+                    cur.page_end = page_no
+                    new_para, pending_bullet = True, False
+                    last_body = (page_no, s.y1, s.x1, False)
                 else:  # body, diagram, or a sub-heading inside the text
                     if cur is None:
                         cur = _Unit(section_no or "?", [], page_no, page_no)
@@ -302,7 +320,51 @@ def parse_spans(
     return sections
 
 
-def read_pdf(path: Path) -> list[list[list[Span]]]:
+def _join_cell_lines(cell: str | None) -> str:
+    """Join the lines inside a table cell.
+
+    A line starting with a capital letter is usually a new item
+    ("Express passenger train / Nominated postal train"), so it gets "; ".
+    Anything else is a wrapped line and joins with a space.
+    """
+    out = ""
+    for line in (ln.strip() for ln in (cell or "").split("\n")):
+        if not line:
+            continue
+        if not out:
+            out = line
+        elif out.endswith("-"):
+            out += line
+        elif line[0].isupper() and not out.endswith((",", "(", "/")):
+            out += "; " + line
+        else:
+            out += " " + line
+    return out
+
+
+def format_table(rows: list[list[str | None]]) -> list[str]:
+    """Table rows -> one self-contained line per row: "Header: value | Header: value"."""
+    rows = [[_join_cell_lines(c) for c in r] for r in rows]
+    rows = [r for r in rows if any(r)]
+    if len(rows) < 2 or max(len(r) for r in rows) < 2:
+        return []  # single cell or single row: a box, not a table
+    header, body = rows[0], []
+    for r in rows[1:]:
+        if body and not r[0] and any(r[1:]):  # wrapped continuation of the row above
+            body[-1] = [_join_cell_lines(f"{a}\n{b}") if b else a for a, b in zip(body[-1], r)]
+        else:
+            body.append(r)
+    names = [h or f"Column {i + 1}" for i, h in enumerate(header)]
+    return [" | ".join(f"{n}: {v}" for n, v in zip(names, r) if v) for r in body]
+
+
+def _inside(sp: Span, box: tuple[float, float, float, float], pad: float = 1.0) -> bool:
+    cx, cy = (sp.x0 + sp.x1) / 2, (sp.y0 + sp.y1) / 2
+    return box[0] - pad <= cx <= box[2] + pad and box[1] - pad <= cy <= box[3] + pad
+
+
+def read_pdf(path: Path, tables: bool = True) -> list[list[list[Span]]]:
+    """Text lines (lists of spans) per page. Tables are replaced by one TABLE span."""
     import pymupdf
 
     pages = []
@@ -317,8 +379,24 @@ def read_pdf(path: Path) -> list[list[list[Span]]]:
                     ]
                     if spans:
                         lines.append(spans)
+            if tables:
+                lines = _replace_tables(page, lines)
             pages.append(lines)
     return pages
+
+
+def _replace_tables(page, lines: list[list[Span]]) -> list[list[Span]]:
+    for table in page.find_tables().tables:
+        rows = format_table(table.extract())
+        if not rows:
+            continue
+        box = tuple(table.bbox)
+        inside = [sp for ln in lines for sp in ln if _inside(sp, box)]
+        if any(classify(sp) in NOT_IN_TABLES for sp in inside):
+            continue  # a page of rules + margin labels mistaken for a table
+        lines = [kept for ln in lines if (kept := [sp for sp in ln if not _inside(sp, box)])]
+        lines.append([Span("\n".join(rows), TABLE_FONT, 9.0, 0, *box)])
+    return lines
 
 
 def detect_module(path: Path, first_page_text: str = "") -> str:
@@ -370,8 +448,8 @@ def read_toc(path: Path) -> list[list]:
         return doc.get_toc()
 
 
-def parse_pdf(path: Path) -> list[Section]:
-    pages = read_pdf(path)
+def parse_pdf(path: Path, tables: bool = True) -> list[Section]:
+    pages = read_pdf(path, tables=tables)
     parts = find_parts(read_toc(path), len(pages))
     if parts:  # combined manual: parse each module's pages separately
         sections: list[Section] = []
@@ -397,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("input", type=Path, help="A PDF, or a folder of PDFs")
     ap.add_argument("-o", "--output", type=Path, default=Path("data/processed/sections.jsonl"))
+    ap.add_argument("--no-tables", action="store_true", help="skip table detection (faster)")
     args = ap.parse_args(argv)
 
     pdfs = sorted(args.input.glob("*.pdf")) if args.input.is_dir() else [args.input]
@@ -408,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     total = 0
     with args.output.open("w", encoding="utf-8") as out:
         for pdf in pdfs:
-            sections = parse_pdf(pdf)
+            sections = parse_pdf(pdf, tables=not args.no_tables)
             for s in sections:
                 out.write(json.dumps(asdict(s), ensure_ascii=False) + "\n")
             total += len(sections)

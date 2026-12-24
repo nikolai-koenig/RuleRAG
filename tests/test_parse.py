@@ -141,3 +141,42 @@ def test_repeated_section_banner_does_not_split():
     assert sec.clause == "1.1" and sec.heading_path == ["1 Banner title", "1.1 Topic"]
     assert sec.text == "Text on page one that continues onto page two."
     assert (sec.page_start, sec.page_end) == (1, 2)
+
+
+def test_format_table_rows_and_wrapped_cells():
+    from rulerag.parse import format_table
+
+    rows = [
+        ["Code", "Meaning"],
+        ["1", "Stop"],
+        ["2-2", "Do not open doors (driver and guard to speak to\none another)"],
+        ["Repeat back", "Repeat all of the message back"],
+        ["", "to me"],
+        ["Express passenger train\nNominated postal train", "1"],
+    ]
+    assert format_table(rows) == [
+        "Code: 1 | Meaning: Stop",
+        "Code: 2-2 | Meaning: Do not open doors (driver and guard to speak to one another)",
+        "Code: Repeat back | Meaning: Repeat all of the message back to me",
+        "Code: Express passenger train; Nominated postal train | Meaning: 1",
+    ]
+    assert format_table([["Just a box"]]) == []
+
+
+def test_table_span_becomes_rows():
+    from rulerag.parse import TABLE_FONT
+
+    page = [
+        sp("1", 78, size=52, color=CYAN, x=53),
+        sp("Codes", 110, "Arial-Black", 14),
+        sp("Use these codes:", 150),
+        [Span("Code: 1 | Meaning: Stop\nCode: 2 | Meaning: Go", TABLE_FONT, 9, 0, 90, 170, 300, 220)],
+        sp("After the table.", 240),
+    ]
+    (sec,) = parse_spans([page], module="XX1")
+    assert sec.text.split("\n") == [
+        "Use these codes:",
+        "Code: 1 | Meaning: Stop",
+        "Code: 2 | Meaning: Go",
+        "After the table.",
+    ]

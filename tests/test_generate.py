@@ -69,3 +69,19 @@ def test_answer_end_to_end():
 def test_declined_answer():
     a = answer("Unknown?", FakeRetriever(), FakeLLM(NOT_FOUND), k=2)
     assert a.declined and a.citations == []
+
+
+def test_chunks_of_one_clause_are_merged_in_context():
+    from dataclasses import replace
+
+    from rulerag.generate import format_context, group_by_clause
+
+    base = Section("XX1", "1.1", ["1.1 Heading"], "", 1, 1, parts=3)
+    p1, p3 = replace(base, text="Part one.", part=1), replace(base, text="Part three.", part=3)
+    other = Section("XX2", "2.1", ["2.1 Other"], "Other text.", 1, 1)
+    hits = [Hit(p3, 0.9, 1), Hit(other, 0.8, 2), Hit(p1, 0.7, 3)]
+    groups = group_by_clause(hits)
+    assert [g[0].section.citation for g in groups] == ["XX1 1.1", "XX2 2.1"]
+    ctx = format_context(hits)
+    assert ctx.count("[XX1 1.1]") == 1
+    assert "Part one.\n[...]\nPart three." in ctx

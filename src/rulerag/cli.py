@@ -19,7 +19,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 import textwrap
 from pathlib import Path
 
-from rulerag.corpus import DEFAULT_SECTIONS, load_sections
+from rulerag.corpus import DEFAULT_CHUNK_WORDS, DEFAULT_SECTIONS, load_sections
 from rulerag.generate import DEFAULT_HOST, DEFAULT_LLM
 from rulerag.retrieve import DEFAULT_MODEL, METHODS, Hit, build_retriever
 
@@ -34,7 +34,7 @@ def format_hit(hit: Hit, width: int = 100) -> str:
     body = textwrap.shorten(s.text, 400, placeholder=" ...")
     return "\n".join(
         [
-            f"[{hit.rank}] {s.citation}  ({meta})  score={hit.score:.3f}",
+            f"[{hit.rank}] {s.label}  ({meta})  score={hit.score:.3f}",
             *([f"    {path}"] if path else []),
             textwrap.indent(textwrap.fill(body, width - 4), "    "),
         ]
@@ -42,7 +42,9 @@ def format_hit(hit: Hit, width: int = 100) -> str:
 
 
 def cmd_search(args: argparse.Namespace) -> int:
-    retriever = build_retriever(args.method, load_sections(args.sections), args.model)
+    retriever = build_retriever(
+        args.method, load_sections(args.sections), args.model, chunk_words=args.chunk_words
+    )
 
     def run(query: str) -> None:
         print()
@@ -70,9 +72,11 @@ def _run_or_loop(query_words: list[str], run, title: str) -> None:
 
 
 def cmd_ask(args: argparse.Namespace) -> int:
-    from rulerag.generate import OllamaLLM, answer
+    from rulerag.generate import OllamaLLM, answer, group_by_clause
 
-    retriever = build_retriever(args.method, load_sections(args.sections), args.model)
+    retriever = build_retriever(
+        args.method, load_sections(args.sections), args.model, chunk_words=args.chunk_words
+    )
     llm = OllamaLLM(args.llm, args.host)
 
     def run(question: str) -> None:
@@ -83,8 +87,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
             print(exc, file=sys.stderr)
             return
         print("\n\nSources:")
-        for h in a.hits:
-            s = h.section
+        for group in group_by_clause(a.hits):
+            s = group[0].section
             mark = "*" if s.citation in a.citations else " "
             print(f"  {mark} {s.citation:<10} {' > '.join(s.heading_path)}  (p.{s.page_start})")
         if a.unsupported:
@@ -104,7 +108,8 @@ def cmd_eval_retrieval(args: argparse.Namespace) -> int:
     cols = [f"recall@{k}" for k in ks] + ["mrr"]
     print(f"{'method':<8} " + " ".join(f"{c:>9}" for c in cols) + "      n")
     for method in args.methods:
-        r = evaluate_retriever(build_retriever(method, sections, args.model), questions, ks)
+        retriever = build_retriever(method, sections, args.model, chunk_words=args.chunk_words)
+        r = evaluate_retriever(retriever, questions, ks)
         print(f"{method:<8} " + " ".join(f"{r[c]:>9.3f}" for c in cols) + f" {r['n']:>6}")
     return 0
 
@@ -113,11 +118,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="rulerag", description=__doc__.splitlines()[0])
     ap.add_argument("--sections", type=Path, default=DEFAULT_SECTIONS)
     ap.add_argument("--model", default=DEFAULT_MODEL, help="sentence-transformers model")
+    ap.add_argument(
+        "--chunk-words",
+        type=int,
+        default=DEFAULT_CHUNK_WORDS,
+        help="split sections longer than this for retrieval (0 = whole sections)",
+    )
     sub = ap.add_subparsers(dest="command", required=True)
 
     a = sub.add_parser("ask", help="Answer a question with citations (local LLM via Ollama)")
     a.add_argument("query", nargs="*")
-    a.add_argument("-k", type=int, default=5, help="clauses to give the LLM")
+    a.add_argument("-k", type=int, default=6, help="chunks to retrieve for the LLM")
     a.add_argument("-m", "--method", choices=METHODS, default="hybrid")
     a.add_argument("--llm", default=DEFAULT_LLM, help="Ollama model name")
     a.add_argument("--host", default=DEFAULT_HOST)

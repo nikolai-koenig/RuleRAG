@@ -14,7 +14,7 @@ from typing import Protocol
 
 import numpy as np
 
-from rulerag.corpus import document_text
+from rulerag.corpus import DEFAULT_CHUNK_WORDS, chunk_sections, document_text
 from rulerag.parse import Section
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
@@ -167,10 +167,12 @@ def build_retriever(
     model_name: str = DEFAULT_MODEL,
     cache_dir: Path | None = Path("indexes"),
     encoder: Encoder | None = None,
+    chunk_words: int | None = DEFAULT_CHUNK_WORDS,
 ) -> Retriever:
+    """chunk_words: split sections longer than this into chunks (None or 0: don't split)."""
     if method not in METHODS:
         raise ValueError(f"Unknown method {method!r}; choose from {METHODS}")
-    sections = list(sections)
+    sections = chunk_sections(list(sections), chunk_words) if chunk_words else list(sections)
     if method == "bm25":
         return BM25Retriever(sections)
     dense = DenseRetriever(sections, encoder or SentenceTransformerEncoder(model_name), cache_dir)

@@ -58,7 +58,9 @@ def evaluate_retriever(
     depth = max(ks)
     totals = {f"recall@{k}": 0.0 for k in ks} | {"mrr": 0.0}
     for q in answerable:
-        cited = [h.section.citation for h in retriever.search(q.question, depth)]
+        # Chunks of one section count once: rank distinct clauses, not chunks.
+        hits = retriever.search(q.question, depth * 4)
+        cited = list(dict.fromkeys(h.section.citation for h in hits))[:depth]
         for k in ks:
             totals[f"recall@{k}"] += recall_at_k(cited, q.citations, k)
         totals["mrr"] += reciprocal_rank(cited, q.citations)

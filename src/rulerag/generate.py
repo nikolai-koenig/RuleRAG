@@ -96,14 +96,27 @@ class OllamaLLM:
             ) from exc
 
 
+def group_by_clause(hits: Sequence[Hit]) -> list[list[Hit]]:
+    """Group chunks of the same clause, in rank order of each clause's best chunk."""
+    groups: dict[str, list[Hit]] = {}
+    for h in hits:
+        groups.setdefault(h.section.citation, []).append(h)
+    return [sorted(g, key=lambda h: h.section.part) for g in groups.values()]
+
+
 def format_context(hits: Sequence[Hit]) -> str:
     blocks = []
-    for h in hits:
-        s = h.section
+    for group in group_by_clause(hits):
+        s = group[0].section
         lines = [f"[{s.citation}] {' > '.join(s.heading_path)}"]
         if s.responsible:
             lines.append(f"Responsible: {', '.join(s.responsible)}")
-        lines.append(s.text)
+        prev_part = None
+        for h in group:
+            if prev_part is not None and h.section.part != prev_part + 1:
+                lines.append("[...]")  # a part of the clause in between wasn't retrieved
+            lines.append(h.section.text)
+            prev_part = h.section.part
         blocks.append("\n".join(lines))
     return "\n\n---\n\n".join(blocks)
 
