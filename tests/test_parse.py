@@ -104,3 +104,40 @@ def test_detect_module_and_issue():
     assert detect_module(Path("x.pdf"), "Rule Book Module SP GERT8000-SP Issue 8") == "SP"
     assert detect_issue(Path("GERT8000-TW1-Iss-23.pdf")) == "23"
     assert detect_issue(Path("x.pdf"), "GERT8000-G1 Issue 11 | December 2026") == "11"
+
+
+def test_colour_family_groups_shades():
+    from rulerag.parse import colour_family
+
+    assert colour_family(0x10BBBE) == colour_family(0x008997) == colour_family(0x404FA1) == "accent"
+    assert colour_family(0x0BB14B) == colour_family(0x0CB14B) == "green"
+    assert colour_family(0x000000) == colour_family(0x231F20) == "black"
+    assert colour_family(0x808285) == "grey" and colour_family(0xFFFFFF) == "white"
+
+
+def test_find_parts_from_bookmarks():
+    from rulerag.parse import Part, find_parts
+
+    toc = [
+        [1, "Train driver manual front cover", 1],
+        [1, "AC issue 10", 5],
+        [2, "1 Definitions", 13],
+        [1, "T3 ERTMS issue 4.1", 77],
+        [1, "Back cover", 120],
+    ]
+    assert find_parts(toc, 120) == [Part("AC", "10", 5, 76), Part("T3-ERTMS", "4.1", 77, 119)]
+    assert find_parts([[1, "AC issue 10", 1]], 50) == []  # single module: not a manual
+
+
+def test_repeated_section_banner_does_not_split():
+    banner = [
+        sp("1", 0, "Arial-Black", 40, WHITE, x=94),
+        sp("Banner title", 5, "Arial-Black", 16, WHITE, x=142),
+    ]
+    p1 = [*banner, sp("1.1", 110, "Arial-Black", 11.5), sp("Topic", 110, "Arial-Black", 11.5, x=124),
+          sp("Text on page one that continues", 150)]
+    p2 = [*banner, sp("onto page two.", 150)]
+    (sec,) = parse_spans([p1, p2], module="RS1")
+    assert sec.clause == "1.1" and sec.heading_path == ["1 Banner title", "1.1 Topic"]
+    assert sec.text == "Text on page one that continues onto page two."
+    assert (sec.page_start, sec.page_end) == (1, 2)

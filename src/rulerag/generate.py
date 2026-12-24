@@ -37,7 +37,8 @@ as strong as the Rule Book states them.
 - Use British English."""
 
 CITATION_GROUP_RE = re.compile(r"\[([^\[\]]+)\]")
-CITATION_RE = re.compile(r"\b([A-Z]{1,4}\d{0,2}[a-z]?)\s+(\d{1,2}(?:\.\d{1,2}){0,2})\b")
+# Module codes: TW1, SP, PoSA, RS521, T3-ERTMS, Glossary ...
+CITATION_RE = re.compile(r"\b([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+(\d{1,2}(?:\.\d{1,2}){0,2})\b")
 
 
 class LLM(Protocol):

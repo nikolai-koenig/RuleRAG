@@ -21,6 +21,7 @@ has no subsections. Cover, conventions and contents pages are skipped.
 from __future__ import annotations
 
 import argparse
+import colorsys
 import json
 import re
 import sys
@@ -29,7 +30,9 @@ from pathlib import Path
 
 MODULE_RE = re.compile(r"GE[RT/]*8000[-/ ]?([A-Z]{1,4}\d{0,2}[a-z]?)", re.IGNORECASE)
 ISSUE_RE = re.compile(r"\bIss(?:ue)?[-\s]+(\d+)\b", re.IGNORECASE)
-PAGE_FURNITURE_RE = re.compile(r"\d{1,3}|\d{2}/\d{2}")
+PART_RE = re.compile(r"^(?P<code>.+?)\s+issue\s+(?P<issue>[\d.]+)$", re.IGNORECASE)
+PAGE_FURNITURE_RE = re.compile(r"\d{1,4}|\d{2}/\d{2}")
+CLAUSE_NO_RE = re.compile(r"\d{1,2}(?:\.\d{1,2}){1,2}")
 
 CYAN = 0x10BBBE
 GREEN = 0x0BB14B
@@ -69,34 +72,70 @@ class Section:
         return f"{self.module} {self.clause}"
 
 
+def _is_grey(color: int) -> bool:
+    r, g, b = (color >> 16) & 255, (color >> 8) & 255, color & 255
+    return max(r, g, b) - min(r, g, b) <= 16 and r >= 0x70
+
+
+def _is_running_header(s: Span) -> bool:
+    """Small grey "Uncontrolled when printed / Supersedes ..." line on every page."""
+    return s.size <= 6.5 or (s.size <= 8.0 and _is_grey(s.color))
+
+
+def colour_family(color: int) -> str:
+    """Group the Rule Book's colours: modules use slightly different shades
+    (cyan 10bbbe vs teal 008997, black 000000 vs 231f20, ...)."""
+    r, g, b = (color >> 16) & 255, (color >> 8) & 255, color & 255
+    hi, lo = max(r, g, b), min(r, g, b)
+    if hi - lo <= 24:
+        return "white" if lo >= 0xF0 else "black" if hi <= 0x40 else "grey"
+    hue = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)[0] * 360
+    return "green" if 90 <= hue < 165 else "accent"
+
+
 def classify(s: Span) -> str:
     t = s.text.strip()
     if not t:
         return "space"
-    bold_black = "Black" in s.font
-    if s.size <= 6.5 or s.color == WHITE or s.font.startswith("BrutalType"):
+    heavy = "Black" in s.font  # Arial-Black: headings
+    fam = colour_family(s.color)
+    if t == "•":
+        return "bullet"
+    if s.font.startswith("BrutalType") or _is_running_header(s):
         return "skip"
-    if s.color == CYAN and s.size >= 40:
-        return "section_no"
-    if s.color == CYAN and s.size >= 14:
+    if s.size >= 36 and fam in ("accent", "white") and t.isdigit():
+        return "section_no"  # big number; white-on-colour in the RS52x handbooks
+    if fam == "white":
+        # Section title on a coloured banner (RS52x); other white text is page furniture.
+        return "section_title" if heavy and 14 <= s.size < 36 else "skip"
+    if fam == "accent" and s.size >= 14:
         return "skip"  # contents numbers, "You will need this module..."
-    if bold_black and s.size >= 13.5:
+    if heavy and s.size >= 13.5:
         return "section_title"
-    if bold_black and s.size >= 11 and s.color == CYAN:
+    if heavy and s.size >= 11 and (fam == "accent" or CLAUSE_NO_RE.fullmatch(t)):
         return "sub_no"
-    if bold_black and s.size >= 11:
+    if heavy and s.size >= 11:
         return "sub_title"
-    if s.color == GREEN:
+    if fam == "green":
         if "Italic" in s.font and "Bold" not in s.font:
             return "skip"  # "The person responsible:"
         return "resp_list" if "Italic" in s.font else "resp_margin"
-    if s.color == CYAN and t == "•":
-        return "bullet"
-    if s.color == CYAN and "Bold" in s.font and PAGE_FURNITURE_RE.fullmatch(t):
+    if fam == "accent" and "Bold" in s.font and PAGE_FURNITURE_RE.fullmatch(t):
         return "skip"
     if s.color == BLUE:
         return "diagram"
     return "body"
+
+
+def _is_bold_heading_line(line: list[Span]) -> bool:
+    """A body line set entirely in bold black, e.g. "a) A confirmed track defect"."""
+    body = [s for s in line if s.text.strip() and classify(s) == "body"]
+    return bool(body) and all(
+        ("Bold" in s.font or "Black" in s.font)
+        and "Italic" not in s.font
+        and colour_family(s.color) == "black"
+        for s in body
+    )
 
 
 def is_contents_page(lines: list[list[Span]]) -> bool:
@@ -129,8 +168,9 @@ def parse_spans(
     module: str,
     source_file: str = "",
     issue: str | None = None,
+    first_page: int = 1,
 ) -> list[Section]:
-    """pages[i] is a list of text lines on page i + 1; each line is a list of spans."""
+    """pages[i] is a list of text lines on page first_page + i; each line is a list of spans."""
     sections: list[Section] = []
     cur: _Unit | None = None
     section_no: str | None = None
@@ -140,7 +180,7 @@ def parse_spans(
     new_para = True
     pending_bullet = False
     last_body: tuple[int, float, float, bool] | None = None  # (page, y, x1, ends in space)
-    last_resp: tuple[int, float] | None = None
+    last_resp: tuple[int, float, bool] | None = None  # (page, y, ended with comma)
 
     def section_heading() -> str:
         return f"{section_no} {' '.join(section_title)}".strip()
@@ -173,15 +213,20 @@ def parse_spans(
         else:
             target.append(text)
 
-    for page_no, lines in enumerate(pages, start=1):
+    for page_no, lines in enumerate(pages, start=first_page):
         if is_contents_page(lines):
             continue
         ordered = sorted(lines, key=lambda ln: (round(ln[0].y0), ln[0].x0) if ln else (0, 0))
         for line in ordered:
+            heading_line = _is_bold_heading_line(line)
+            if heading_line:
+                new_para = True
             for s in line:
                 kind = classify(s)
                 t = s.text.strip()
                 if kind == "section_no":
+                    if t == section_no:
+                        continue  # banner repeated on every page of the section (RS52x)
                     close()
                     started, section_no, section_title, section_resp = True, t, [], []
                     continue
@@ -189,7 +234,8 @@ def parse_spans(
                     continue
 
                 if kind == "section_title":
-                    section_title.append(t)
+                    if t not in section_title and not t.isdigit():  # skip repeated banner text
+                        section_title.append(t)
                 elif kind == "sub_no":
                     close()
                     cur = _Unit(t, [], page_no, page_no)
@@ -205,11 +251,12 @@ def parse_spans(
                     else:
                         cont = (
                             last_resp is not None
+                            and not last_resp[2]
                             and last_resp[0] == page_no
                             and 0 < s.y0 - last_resp[1] < 12
                         )
                         add_resp(t.rstrip(","), page_no, s.y0, cont)
-                        last_resp = (page_no, s.y0)
+                        last_resp = (page_no, s.y0, t.endswith(","))
                 elif kind == "bullet":
                     pending_bullet = True
                 else:  # body, diagram, or a sub-heading inside the text
@@ -249,6 +296,8 @@ def parse_spans(
                     new_para = False
                     cur.page_end = page_no
                     last_body = (page_no, s.y0, s.x1, s.text[-1:].isspace())
+            if heading_line:
+                new_para = True  # the text after a bold heading starts a new paragraph
     close()
     return sections
 
@@ -288,8 +337,53 @@ def detect_issue(path: Path, first_page_text: str = "") -> str | None:
     return None
 
 
+@dataclass
+class Part:
+    """One module inside a combined manual, e.g. TW1 issue 23 on pages 649-760."""
+
+    module: str
+    issue: str
+    first_page: int
+    last_page: int
+
+
+def find_parts(toc: list[list], n_pages: int) -> list[Part]:
+    """Modules in a combined manual, from top-level bookmarks like "TW1 issue 23".
+
+    Returns [] for a single-module PDF (fewer than two such bookmarks).
+    """
+    level1 = [(title, page) for level, title, page, *_ in toc if level == 1]
+    parts = []
+    for i, (title, page) in enumerate(level1):
+        m = PART_RE.match(title.strip())
+        if not m:
+            continue  # cover, contents page, back cover
+        last = level1[i + 1][1] - 1 if i + 1 < len(level1) else n_pages
+        parts.append(Part(m["code"].strip().replace(" ", "-"), m["issue"], page, last))
+    return parts if len(parts) >= 2 else []
+
+
+def read_toc(path: Path) -> list[list]:
+    import pymupdf
+
+    with pymupdf.open(path) as doc:
+        return doc.get_toc()
+
+
 def parse_pdf(path: Path) -> list[Section]:
     pages = read_pdf(path)
+    parts = find_parts(read_toc(path), len(pages))
+    if parts:  # combined manual: parse each module's pages separately
+        sections: list[Section] = []
+        for part in parts:
+            sections += parse_spans(
+                pages[part.first_page - 1 : part.last_page],
+                module=part.module,
+                source_file=path.name,
+                issue=part.issue,
+                first_page=part.first_page,
+            )
+        return sections
     first = " ".join(s.text for line in pages[0] for s in line) if pages else ""
     return parse_spans(
         pages,
