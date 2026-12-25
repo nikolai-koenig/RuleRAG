@@ -21,6 +21,8 @@ rulerag-parse data/raw/ -o data/processed/sections.jsonl
 # Ask a question (needs Ollama running locally: https://ollama.com)
 ollama pull qwen3:8b
 rulerag ask "My train has failed and is being assisted in the rear. What must I do?"
+rulerag ask "What's a PoSA?"        # definitions come from the Glossary
+rulerag ask "What is UN 1017?"      # dangerous goods list (RS524)
 rulerag ask                         # interactive
 
 # Search the clauses (hybrid by default; or -m bm25 / -m dense)

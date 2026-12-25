@@ -28,7 +28,8 @@ Rulebook for train drivers and other railway staff.
 Rules:
 - Answer ONLY from the Rule Book clauses provided. Do not use outside knowledge.
 - Cite every point with the clause it comes from, in square brackets, exactly as \
-given, e.g. [TW1 2.1]. Use one citation per bracket.
+given, e.g. [TW1 2.1], [Glossary PoSA] or [RS524 UN1017]. Use one citation per bracket.
+- For "what is ..." questions, give the Glossary definition when there is one.
 - If the clauses do not answer the question, reply exactly: "{NOT_FOUND}" \
 and do not guess.
 - Be concise and practical: give the steps in order. Keep "must" and "must not" \
@@ -37,8 +38,12 @@ as strong as the Rule Book states them.
 - Use British English."""
 
 CITATION_GROUP_RE = re.compile(r"\[([^\[\]]+)\]")
-# Module codes: TW1, SP, PoSA, RS521, T3-ERTMS, Glossary ...
-CITATION_RE = re.compile(r"\b([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+(\d{1,2}(?:\.\d{1,2}){0,2})\b")
+# Module codes: TW1, SP, PoSA, RS521, T3-ERTMS ...; clauses: 4, 4.2, 4.2.1, or UN1017 (RS524)
+CITATION_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+(UN\s?\d{4}|\d{1,2}(?:\.\d{1,2}){0,2})\b"
+)
+# Glossary entries are cited by term: [Glossary PoSA], [Glossary Possession Limit Board (PLB)]
+GLOSSARY_RE = re.compile(r"^\s*Glossary\s*[:\-–]?\s+(?P<term>.+?)\s*$")
 
 
 class LLM(Protocol):
@@ -130,14 +135,21 @@ def build_messages(question: str, hits: Sequence[Hit]) -> list[dict]:
 
 
 def extract_citations(text: str) -> list[str]:
-    """Citations in order of first appearance, e.g. ['TW1 2.1', 'SP 4.5']."""
+    """Citations in order of first appearance, e.g. ['TW1 2.1', 'RS524 UN1017', 'Glossary PoSA']."""
     found: list[str] = []
     for group in CITATION_GROUP_RE.findall(text):
-        for module, clause in CITATION_RE.findall(group):
-            c = f"{module} {clause}"
-            if c not in found:
-                found.append(c)
+        for piece in re.split(r";|,\s*(?=Glossary\b)", group):
+            m = GLOSSARY_RE.match(piece)
+            if m:
+                cites = [f"Glossary {m['term']}"]
+            else:
+                cites = [f"{mod} {cl.replace(' ', '')}" for mod, cl in CITATION_RE.findall(piece)]
+            found += [c for c in cites if c not in found]
     return found
+
+
+def _norm(citation: str) -> str:
+    return " ".join(citation.lower().split())
 
 
 @dataclass
@@ -154,9 +166,9 @@ class Answer:
 
 
 def check_citations(text: str, hits: Sequence[Hit]) -> tuple[list[str], list[str]]:
-    retrieved = {h.section.citation for h in hits}
+    retrieved = {_norm(h.section.citation) for h in hits}
     cited = extract_citations(text)
-    return cited, [c for c in cited if c not in retrieved]
+    return cited, [c for c in cited if _norm(c) not in retrieved]
 
 
 def answer(

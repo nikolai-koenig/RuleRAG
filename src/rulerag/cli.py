@@ -100,10 +100,13 @@ def cmd_ask(args: argparse.Namespace) -> int:
             print(exc, file=sys.stderr)
             return
         print("\n\nSources:")
-        for group in group_by_clause(a.hits):
+        groups = group_by_clause(a.hits)
+        width = max((len(g[0].section.citation) for g in groups), default=0)
+        cited = {c.lower() for c in a.citations}
+        for group in groups:
             s = group[0].section
-            mark = "*" if s.citation in a.citations else " "
-            print(f"  {mark} {s.citation:<10} {' > '.join(s.heading_path)}  (p.{s.page_start})")
+            mark = "*" if s.citation.lower() in cited else " "
+            print(f"  {mark} {s.citation:<{width}}  {' > '.join(s.heading_path)}  (p.{s.page_start})")
         if a.unsupported:
             print(f"  ! Cited but not in the retrieved clauses: {', '.join(a.unsupported)}")
         print(f"  (* = cited in the answer)  {DISCLAIMER}")

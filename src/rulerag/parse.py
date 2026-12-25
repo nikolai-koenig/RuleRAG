@@ -363,13 +363,16 @@ def _inside(sp: Span, box: tuple[float, float, float, float], pad: float = 1.0) 
     return box[0] - pad <= cx <= box[2] + pad and box[1] - pad <= cy <= box[3] + pad
 
 
-def read_pdf(path: Path, tables: bool = True) -> list[list[list[Span]]]:
-    """Text lines (lists of spans) per page. Tables are replaced by one TABLE span."""
+def read_pdf(
+    path: Path, tables: bool = True, raw_pages: set[int] | frozenset[int] = frozenset()
+) -> list[list[list[Span]]]:
+    """Text lines (lists of spans) per page. Tables are replaced by one TABLE span,
+    except on raw_pages (1-based), which keep their spans as they are."""
     import pymupdf
 
     pages = []
     with pymupdf.open(path) as doc:
-        for page in doc:
+        for page_no, page in enumerate(doc, start=1):
             lines = []
             for block in page.get_text("dict")["blocks"]:
                 for ln in block.get("lines", []):
@@ -379,7 +382,7 @@ def read_pdf(path: Path, tables: bool = True) -> list[list[list[Span]]]:
                     ]
                     if spans:
                         lines.append(spans)
-            if tables:
+            if tables and page_no not in raw_pages:
                 lines = _replace_tables(page, lines)
             pages.append(lines)
     return pages
@@ -441,20 +444,30 @@ def find_parts(toc: list[list], n_pages: int) -> list[Part]:
     return parts if len(parts) >= 2 else []
 
 
-def read_toc(path: Path) -> list[list]:
+def read_toc(path: Path) -> tuple[list[list], int]:
+    """The PDF's bookmarks and its page count."""
     import pymupdf
 
     with pymupdf.open(path) as doc:
-        return doc.get_toc()
+        return doc.get_toc(), doc.page_count
 
 
 def parse_pdf(path: Path, tables: bool = True) -> list[Section]:
-    pages = read_pdf(path, tables=tables)
-    parts = find_parts(read_toc(path), len(pages))
+    from rulerag.reference import SPECIAL_PARSERS  # imports this module
+
+    parts = find_parts(*read_toc(path))
+    raw = {
+        page
+        for part in parts
+        if part.module in SPECIAL_PARSERS
+        for page in range(part.first_page, part.last_page + 1)
+    }
+    pages = read_pdf(path, tables=tables, raw_pages=raw)
     if parts:  # combined manual: parse each module's pages separately
         sections: list[Section] = []
         for part in parts:
-            sections += parse_spans(
+            parse_part = SPECIAL_PARSERS.get(part.module, parse_spans)
+            sections += parse_part(
                 pages[part.first_page - 1 : part.last_page],
                 module=part.module,
                 source_file=path.name,
